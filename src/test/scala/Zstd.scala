@@ -1587,4 +1587,24 @@ class ZstdSpec extends AnyFlatSpec with ScalaCheckPropertyChecks {
       Zstd.getFrameContentSize(compressed, 0, -1, false)
     }
   }
+
+  "Zstd.getFrameContentSize" should "reject an overflowing source range" in {
+    val buf = Zstd.compress("hello zstd".getBytes)
+    intercept[ArrayIndexOutOfBoundsException] {
+      Zstd.getFrameContentSize(buf, 1, Int.MaxValue, false)
+    }
+  }
+
+  "Zstd.decompressedSize" should "reject a negative or overflowing source range" in {
+    val buf = Zstd.compress("hello zstd".getBytes)
+    intercept[ArrayIndexOutOfBoundsException] {
+      Zstd.decompressedSize(buf, -1, buf.length, false)
+    }
+    intercept[ArrayIndexOutOfBoundsException] {
+      Zstd.decompressedSize(buf, 0, -1, false)
+    }
+    intercept[ArrayIndexOutOfBoundsException] {
+      Zstd.decompressedSize(buf, 1, Int.MaxValue, false)
+    }
+  }
 }
