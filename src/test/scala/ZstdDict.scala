@@ -1022,4 +1022,54 @@ class ZstdDictSpec extends AnyFlatSpec {
     assertThrows[IllegalArgumentException] { new ZstdDictCompress(drained, 3) }
     assertThrows[IllegalArgumentException] { new ZstdDictDecompress(drained) }
   }
+
+  // CVE-2026-150715: every context operation must hold the context monitor, so it cannot interleave
+  // with another operation or with close() on a different thread
+  val concurrentCompressCtxCalls: List[(String, ZstdCompressCtx => Any)] = List(
+    "setLevel"            -> (_.setLevel(3)),
+    "setChecksum"         -> (_.setChecksum(true)),
+    "setWorkers"          -> (_.setWorkers(0)),
+    "setPledgedSrcSize"   -> (_.setPledgedSrcSize(16)),
+    "getFrameProgression" -> (_.getFrameProgression()),
+    "compress"            -> (_.compress(input)),
+    "reset"               -> (_.reset()),
+    "close"               -> (_.close())
+  )
+
+  for ((name, call) <- concurrentCompressCtxCalls) {
+    "ZstdCompressCtx" should s"serialize $name with other context operations" in {
+      val ctx = new ZstdCompressCtx()
+      var other: Thread = null
+      var state: Thread.State = null
+      ctx.synchronized {
+        other = startConcurrently(() => call(ctx))
+        state = other.getState
+      }
+      other.join()
+      assert(state == Thread.State.BLOCKED, s"$name ran without holding the context monitor")
+      ctx.close()
+    }
+  }
+
+  val concurrentDecompressCtxCalls: List[(String, ZstdDecompressCtx => Any)] = List(
+    "setMagicless" -> (_.setMagicless(false)),
+    "decompress"   -> (_.decompress(Zstd.compress(input, 1), input.length)),
+    "reset"        -> (_.reset()),
+    "close"        -> (_.close())
+  )
+
+  for ((name, call) <- concurrentDecompressCtxCalls) {
+    "ZstdDecompressCtx" should s"serialize $name with other context operations" in {
+      val ctx = new ZstdDecompressCtx()
+      var other: Thread = null
+      var state: Thread.State = null
+      ctx.synchronized {
+        other = startConcurrently(() => call(ctx))
+        state = other.getState
+      }
+      other.join()
+      assert(state == Thread.State.BLOCKED, s"$name ran without holding the context monitor")
+      ctx.close()
+    }
+  }
 }
