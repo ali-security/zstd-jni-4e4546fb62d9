@@ -918,6 +918,89 @@ class ZstdSpec extends AnyFlatSpec with ScalaCheckPropertyChecks {
     }
   }
 
+  "ZstdInputStream" should s"not touch another stream's native context through the setters of a closed stream" in {
+    val input = Array.tabulate[Byte](1 << 20)(i => (i % 251).toByte)
+    val compressed = Zstd.compress(input, 1)
+    // A is closed, so its native context is freed and may be reused by B
+    val a = new ZstdInputStreamNoFinalizer(new ByteArrayInputStream(compressed))
+    a.close()
+    val b = new ZstdInputStreamNoFinalizer(new ByteArrayInputStream(compressed))
+    val output = new Array[Byte](input.length)
+    // advance B into an active streaming state
+    var pos = b.read(output, 0, 16)
+    assert(pos > 0)
+    // calling the setters on the stale A must not reach the native code
+    for (setter <- List[ZstdInputStreamNoFinalizer => Any](
+      _.setDict(Array.fill[Byte](1024)(1)), _.setLongMax(20), _.setRefMultipleDDicts(true))) {
+      val e = intercept[IOException] {
+        setter(a)
+      }
+      assert(e.getMessage == "Stream closed")
+    }
+    // B was not corrupted and decompresses the rest of the frame
+    while (pos < input.length) {
+      val read = b.read(output, pos, input.length - pos)
+      assert(read > 0)
+      pos += read
+    }
+    b.close()
+    assert(java.util.Arrays.equals(input, output))
+  }
+
+  "ZstdOutputStream" should s"not touch another stream's native context through the setters of a closed stream" in {
+    val input = Array.tabulate[Byte](1 << 20)(i => (i % 251).toByte)
+    // A is closed with its frame finished, so its native context is freed and may be reused by B
+    val a = new ZstdOutputStreamNoFinalizer(new ByteArrayOutputStream(), 1)
+    a.setCloseFrameOnFlush(true)
+    a.write(input, 0, 16)
+    a.flush()
+    a.close()
+    val os = new ByteArrayOutputStream()
+    val b = new ZstdOutputStreamNoFinalizer(os, 1)
+    // advance B into an active streaming state
+    b.write(input, 0, 1 << 16)
+    // calling the setters on the stale A must not reach the native code
+    for (setter <- List[ZstdOutputStreamNoFinalizer => Any](
+      _.setLevel(19), _.setWindowLog(10), _.setDict(Array.fill[Byte](1024)(1)))) {
+      val e = intercept[IOException] {
+        setter(a)
+      }
+      assert(e.getMessage == "StreamClosed")
+    }
+    // B was not corrupted and compresses the rest of the frame
+    b.write(input, 1 << 16, input.length - (1 << 16))
+    b.close()
+    assert(java.util.Arrays.equals(input, Zstd.decompress(os.toByteArray, input.length)))
+  }
+
+  "ZstdBufferDecompressingStream" should s"not touch another stream's native context through the setters of a closed stream" in {
+    val input = Array.tabulate[Byte](1 << 20)(i => (i % 251).toByte)
+    val compressed = Zstd.compress(input, 1)
+    // A is closed, so its native context is freed and may be reused by B
+    val a = new ZstdBufferDecompressingStreamNoFinalizer(ByteBuffer.wrap(compressed))
+    a.close()
+    val b = new ZstdBufferDecompressingStreamNoFinalizer(ByteBuffer.wrap(compressed))
+    val output = ByteBuffer.allocate(input.length)
+    // advance B into an active streaming state
+    output.limit(16)
+    assert(b.read(output) > 0)
+    output.limit(output.capacity())
+    // calling the setters on the stale A must not reach the native code
+    for (setter <- List[BaseZstdBufferDecompressingStreamNoFinalizer => Any](
+      _.setDict(Array.fill[Byte](1024)(1)), _.setLongMax(20))) {
+      val e = intercept[IOException] {
+        setter(a)
+      }
+      assert(e.getMessage == "Stream closed")
+    }
+    // B was not corrupted and decompresses the rest of the frame
+    while (b.hasRemaining) {
+      b.read(output)
+    }
+    b.close()
+    assert(java.util.Arrays.equals(input, output.array()))
+  }
+
   "ZstdDirectBufferCompressingStream" should s"do nothing on double close but throw on writing on closed stream" in {
     val os  = ByteBuffer.allocateDirect(100)
     val zos = new ZstdDirectBufferCompressingStream(os, 1)
